@@ -1465,14 +1465,24 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 			i = D6_OPTION_IA_PD;
 #endif
 		}
+		arg = strskipwhite(arg);
 		if (ctx->options & DHCPCD_MANAGER &&
-		    !IN_CONFIG_BLOCK(ifo) && arg)
+		    !IN_CONFIG_BLOCK(ifo) && arg && *arg != '/')
 		{
 			logerrx("IA with IAID must belong in an "
 			    "interface block");
 			return -1;
 		}
 		ifo->options |= DHCPCD_IA_FORCED;
+		if (arg != NULL) {
+			bp = strdup(arg);
+			if (bp == NULL) {
+				logerr(__func__);
+				return -1;
+			}
+			arg = bp;
+		} else
+			bp = NULL;
 		fp = strwhite(arg);
 		if (fp) {
 			*fp++ = '\0';
@@ -1482,16 +1492,22 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 			p = strchr(arg, '/');
 			if (p)
 				*p++ = '\0';
-			if (parse_iaid(iaid, arg, sizeof(iaid)) == -1) {
+			if (*arg != '\0' &&
+			    parse_iaid(iaid, arg, sizeof(iaid)) == -1)
+			{
 				logerr("invalid IAID: %s", arg);
+				free(bp);
 				return -1;
 			}
 		}
 		ia = NULL;
 		for (sl = 0; sl < ifo->ia_len; sl++) {
-			if ((arg == NULL && !ifo->ia[sl].iaid_set) ||
-			    (arg != NULL && ifo->ia[sl].iaid_set &&
-			    ifo->ia[sl].ia_type == (uint16_t)i &&
+			if (ifo->ia[sl].ia_type != (uint16_t)i)
+				continue;
+			if (((arg == NULL || *arg == '\0') &&
+			    !ifo->ia[sl].iaid_set) ||
+			    (arg != NULL && *arg != '\0' &&
+			    ifo->ia[sl].iaid_set &&
 			    ifo->ia[sl].iaid[0] == iaid[0] &&
 			    ifo->ia[sl].iaid[1] == iaid[1] &&
 			    ifo->ia[sl].iaid[2] == iaid[2] &&
@@ -1506,12 +1522,14 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 			    ifo->ia_len + 1, sizeof(*ifo->ia));
 			if (ia == NULL) {
 				logerr(__func__);
+				free(bp);
 				return -1;
 			}
 			ifo->ia = ia;
 			ia = &ifo->ia[ifo->ia_len++];
+			memset(ia, 0, sizeof(*ia));
 			ia->ia_type = (uint16_t)i;
-			if (arg) {
+			if (arg && *arg != '\0') {
 				ia->iaid[0] = iaid[0];
 				ia->iaid[1] = iaid[1];
 				ia->iaid[2] = iaid[2];
@@ -1519,8 +1537,7 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 				ia->iaid_set = 1;
 			} else
 				ia->iaid_set = 0;
-			if (!ia->iaid_set ||
-			    p == NULL ||
+			if (p == NULL ||
 			    ia->ia_type == D6_OPTION_IA_TA)
 			{
 				memset(&ia->addr, 0, sizeof(ia->addr));
@@ -1530,7 +1547,11 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 				p = strchr(arg, '/');
 				if (p)
 					*p++ = '\0';
-				if (inet_pton(AF_INET6, arg, &ia->addr) != 1) {
+				if (*arg == '\0')
+					memset(&ia->addr, 0, sizeof(ia->addr));
+				else if (inet_pton(AF_INET6, arg,
+				    &ia->addr) != 1)
+				{
 					logerrx("invalid AF_INET6: %s", arg);
 					memset(&ia->addr, 0, sizeof(ia->addr));
 				}
@@ -1553,10 +1574,13 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 		}
 
 #ifdef SMALL
+		free(bp);
 		break;
 #else
-		if (ia->ia_type != D6_OPTION_IA_PD)
+		if (ia->ia_type != D6_OPTION_IA_PD) {
+			free(bp);
 			break;
+		}
 
 		for (p = fp; p; p = fp) {
 			fp = strwhite(p);
@@ -1568,6 +1592,7 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 			    ia->sla_len + 1, sizeof(*ia->sla));
 			if (sla == NULL) {
 				logerr(__func__);
+				free(bp);
 				return -1;
 			}
 			ia->sla = sla;
@@ -1673,9 +1698,11 @@ parse_option(struct dhcpcd_ctx *ctx, const char *ifname, struct if_options *ifo,
 			if (sla->sla_set && sla->sla > ia->sla_max)
 				ia->sla_max = sla->sla;
 		}
+		free(bp);
 		break;
 err_sla:
 		ia->sla_len--;
+		free(bp);
 		return -1;
 #endif
 #endif
